@@ -4,9 +4,51 @@ let state='',running=false,context,stream,node,ring,write=0,filled=0,fs=48000,ti
 try{const saved=JSON.parse(localStorage.getItem('maybis-training-v2')||'null');if(saved&&Array.isArray(saved.ATENTA)&&Array.isArray(saved.BAILARINA))detector.training=saved}catch{}
 const stateContainer=$('states');for(const [k,v] of Object.entries(states)){const el=document.createElement('button');el.className='state-card';el.dataset.state=k;el.innerHTML='<span class="symbol">'+v[2]+'</span><b>'+v[1]+'</b><small>'+v[0]+'</small>';el.onclick=()=>{if(preview)show(k,'Vista previa manual');else $('message').textContent='Activa la vista previa para probar animaciones sin sonido.'};stateContainer.append(el)}
 const keys={dormida:'DORMIDA',dormido:'DORMIDA',atenta:'ATENTA',atento:'ATENTA',bailarina:'BAILARINA',bailarin:'BAILARINA',emocionada:'EMOCIONADA',emocionado:'EMOCIONADA',feliz:'FELIZ'};
-function setAsset(k){let url=assets[k],cat=$('cat');cat.hidden=true;$('assetHint').hidden=false;let token=++generation;let src=url||'animaciones/'+states[k][3]+'.gif';cat.onload=()=>{if(token!==generation)return;cat.hidden=false;$('assetHint').hidden=true};cat.onerror=()=>{if(token!==generation)return;cat.hidden=true;$('assetHint').hidden=false};cat.src=src}
+// Precarga sin ocultar el fotograma anterior. Solo cambia cuando la imagen nueva está lista.
+const animationCache=new Map();
+function loadAnimation(src){
+ if(animationCache.has(src))return animationCache.get(src);
+ const pending=new Promise((resolve,reject)=>{
+  const img=new Image();
+  img.alt='Maybis';
+  img.onload=()=>{img.onload=null;img.onerror=null;resolve(img);};
+  img.onerror=()=>{img.onload=null;img.onerror=null;reject(new Error(src));};
+  img.src=src;
+ });
+ animationCache.set(src,pending);
+ return pending;
+}
+function animationFor(k){
+ const src=assets[k]||'animaciones/'+states[k][3]+'.gif';
+ return loadAnimation(src).catch(err=>{
+  const alias={DORMIDA:'dormida',ATENTA:'atenta',BAILARINA:'bailarina',EMOCIONADA:'emocionada'}[k];
+  if(assets[k]||!alias)throw err;
+  return loadAnimation('animaciones/'+alias+'.gif');
+ });
+}
+function preloadAnimations(){
+ for(const k of Object.keys(states))animationFor(k).catch(()=>{});
+}
+function setAsset(k){
+ const token=++generation;
+ // No mostrar el panel de importación durante una transición entre GIF válidos.
+ if($('cat').hidden)$('assetHint').hidden=true;
+ animationFor(k).then(img=>{
+  if(token!==generation)return;
+  const prior=$('cat');
+  img.id='cat';img.hidden=false;
+  if(prior!==img)prior.replaceWith(img);
+  $('assetHint').hidden=true;
+ }).catch(()=>{
+  if(token!==generation)return;
+  // Solo solicitar importación si no hay ninguna animación disponible.
+  if($('cat').hidden)msg('Animación no disponible. Puedes cargar los GIF en Validación.');
+  else msg('No se pudo cargar la animación de '+states[k][1]+'. Se conserva la imagen anterior.');
+ });
+}
+
 function show(k,reason){if(k!==state){state=k;$('stage').dataset.state=k;setAsset(k);$('fx').innerHTML=['FELIZ','BAILARINA','EMOCIONADA'].includes(k)?'<span>'+states[k][2]+'</span>':'';document.querySelectorAll('.state-card').forEach(b=>b.classList.toggle('on',b.dataset.state===k));$('stage').style.backgroundImage=bg[k==='DORMIDA'?'noche':'normal']?'url("'+bg[k==='DORMIDA'?'noche':'normal']+'")':''}$('state').textContent=states[k][1];$('source').textContent=reason;$('reaction').textContent=states[k][1];$('detail').textContent=states[k][4]}
-$('pickAssets').onclick=()=>$('files').click();$('files').onchange=e=>{let n=0;for(const f of e.target.files){let base=f.name.toLowerCase().split('.')[0];if(keys[base]){assets[keys[base]]=URL.createObjectURL(f);n++}else if(['normal','noche'].includes(base)){bg[base]=URL.createObjectURL(f)}}$('message').textContent=n+' animaciones importadas. No se subieron a internet.';let old=state;state='';show(old||'DORMIDA','Animaciones cargadas')};
+$('pickAssets').onclick=()=>$('files').click();$('files').onchange=e=>{let n=0;for(const f of e.target.files){let base=f.name.toLowerCase().split('.')[0];if(keys[base]){assets[keys[base]]=URL.createObjectURL(f);n++}else if(['normal','noche'].includes(base)){bg[base]=URL.createObjectURL(f)}}$('message').textContent=n+' animaciones importadas. No se subieron a internet.';preloadAnimations();let old=state;state='';show(old||'DORMIDA','Animaciones cargadas')};
 for(const name of ['normal','noche']){const i=new Image();i.onload=()=>{if(!bg[name])bg[name]='fondos/'+name+'.png';if(state){let old=state;state='';show(old,$('source').textContent)}};i.src='fondos/'+name+'.png'}
 $('preview').onclick=()=>{preview=!preview;$('preview').textContent=preview?'Salir de vista previa':'Vista previa de animaciones';if(!preview)show(detector.state,running?'Micrófono en vivo':'Sin señal');else show('DORMIDA','Vista previa manual')};
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.view').forEach(x=>x.hidden=x.id!==b.dataset.tab);if(lastF)draw(lastF)});
@@ -186,4 +228,5 @@ function download(name,rows){const b=new Blob([rows.map(r=>r.join(',')).join('\n
 $('export').onclick=()=>download('mediciones_maybis.csv',[['fecha','estado','rms','energia','centroide_hz','actividad'],...logs]);$('exportTests').onclick=()=>download('ensayos_maybis.csv',[['esperado','detectado','acierto'],...results]);
 function plot(id,values,min,max,left,right,threshold=null){let c=$(id);if(!c.offsetWidth)return;let d=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*d;c.height=h*d;let p=c.getContext('2d');p.scale(d,d);p.strokeStyle='#e5dfee';p.fillStyle='#82718e';p.font='10px system-ui';for(let j=0;j<=4;j++){let y=8+j*(h-28)/4;p.beginPath();p.moveTo(38,y);p.lineTo(w-8,y);p.stroke();p.fillText((max-(max-min)*j/4).toPrecision(2),0,y+3)}const xy=(i,v)=>[38+i/Math.max(1,values.length-1)*(w-46),8+(max-Math.max(min,Math.min(max,v)))/(max-min)*(h-28)];p.strokeStyle='#7952a2';p.lineWidth=1.3;p.beginPath();let stride=Math.max(1,Math.floor(values.length/(w*2)));for(let i=0;i<values.length;i+=stride){let [x,y]=xy(i,values[i]);i?p.lineTo(x,y):p.moveTo(x,y)}p.stroke();if(threshold!==null){p.strokeStyle='#ca7a8f';p.setLineDash([5,4]);let y=xy(0,threshold)[1];p.beginPath();p.moveTo(38,y);p.lineTo(w-8,y);p.stroke();p.setLineDash([])}p.fillText(left,38,h-3);p.textAlign='right';p.fillText(right,w-8,h-3)}
 function draw(f){if($('lab').hidden)return;$('sampling').textContent='Frecuencia de muestreo: '+fs+' Hz · N = '+f.N+' · H = '+f.H+' · solapamiento ≈ 60%';$('metrics').innerHTML=[['RMS',f.rms.toFixed(5)],['Energía (1 s)',f.energy.toFixed(3)],['Centroide',f.centroid.toFixed(0)+' Hz'],['Actividad',(f.activity*100).toFixed(0)+'%']].map(([a,b])=>'<article><small>'+a+'</small><strong>'+b+'</strong></article>').join('');let max=Math.max(.02,f.peak*1.1);plot('wave',f.x,-max,max,'0 s','1 s');let s=f.spectrum.slice(0,Math.min(f.spectrum.length,Math.floor(8000*2048/fs)+1)),m=Math.max(...s,1e-12);plot('spectrum',s.map(v=>10*Math.log10(Math.max(v/m,1e-8))),-80,0,'0 Hz',Math.round((s.length-1)*fs/2048)+' Hz');plot('frames',f.R,0,Math.max(detector.u*2,...f.R)*1.1,'0 s','1 s',detector.u);plot('energies',f.E,0,Math.max(.00001,...f.E)*1.1,'0 s','1 s')}
+preloadAnimations();
 show('DORMIDA','Sin señal');
